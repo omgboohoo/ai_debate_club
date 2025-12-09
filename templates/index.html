@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AI Debate Club</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" />
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css" rel="stylesheet" />
+    <link href="{{ url_for('static', filename='styles.css') }}" rel="stylesheet" />
+  </head>
+  <body class="bg-body-tertiary">
+    <nav class="navbar navbar-expand-lg bg-body shadow-sm">
+      <div class="container">
+        <a class="navbar-brand fw-bold" href="#">
+          <i class="bi bi-chat-dots me-2"></i>AI Debate Club
+        </a>
+      </div>
+    </nav>
+
+    <main class="container py-4">
+      <div class="row g-4 align-items-stretch">
+        <div class="col-lg-4">
+          <div class="card shadow-sm">
+            <div class="card-body">
+              <h5 class="card-title">Setup</h5>
+              <div class="mb-3">
+                <label class="form-label">Debate Topic</label>
+                <input id="topic" type="text" class="form-control" placeholder="e.g., Should AI be regulated?" />
+              </div>
+              <div class="mb-3">
+                <label class="form-label">Rounds</label>
+                <input id="rounds" type="number" min="1" value="2" class="form-control" />
+              </div>
+              <div class="mb-3">
+                <label class="form-label">Theme for Experts</label>
+                <div class="input-group">
+                  <input id="theme" type="text" class="form-control" placeholder="e.g., famous scientists" />
+                  <button id="btn-generate" class="btn btn-outline-primary" type="button">
+                    <i class="bi bi-stars me-1"></i>Generate
+                  </button>
+                </div>
+                <div class="form-text">Generate 5 named experts based on a theme.</div>
+              </div>
+
+              <div class="mb-3">
+                <label class="form-label">Experts</label>
+                <div id="experts" class="vstack gap-2">
+                  {% for expert in default_personalities %}
+                  <div class="card card-expert">
+                    <div class="card-body">
+                      <div class="d-flex align-items-start gap-2">
+                        <img class="avatar" src="/avatar?name={{ expert.name | urlencode }}" onerror="this.src='/static/avatar_placeholder.svg'" alt="avatar" />
+                        <div class="flex-grow-1">
+                          <input class="form-control form-control-sm mb-2 expert-name" value="{{ expert.name }}" />
+                          <textarea class="form-control form-control-sm expert-personality" rows="2">{{ expert.personality }}</textarea>
+                        </div>
+                        <button type="button" class="btn btn-outline-danger btn-sm align-self-start btn-remove">
+                          <i class="bi bi-x"></i>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  {% endfor %}
+                </div>
+                <button id="btn-add" class="btn btn-outline-secondary btn-sm mt-2" type="button">
+                  <i class="bi bi-plus"></i> Add Expert
+                </button>
+              </div>
+
+              <div class="d-grid">
+                <button id="btn-start" class="btn btn-primary" type="button">
+                  <i class="bi bi-play-fill me-1"></i>Start Debate
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="card mt-3 shadow-sm">
+            <div class="card-body small text-muted">
+              <div><strong>Model:</strong> {{ model_name }}</div>
+              <div><strong>Ollama API:</strong> {{ ollama_url }}</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="col-lg-8">
+          <div class="card shadow-sm h-100">
+            <div class="card-body d-flex flex-column">
+              <div class="d-flex align-items-center justify-content-between mb-2">
+                <h5 class="card-title m-0">Live Debate</h5>
+                <div id="status" class="text-muted small">Idle</div>
+              </div>
+              <div id="transcript" class="transcript flex-grow-1"></div>
+              <hr />
+              <div>
+                <h6 class="fw-bold">Decision Maker</h6>
+                <div id="decision" class="decision"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <script>
+      const expertsEl = document.getElementById('experts');
+      const statusEl = document.getElementById('status');
+      const transcriptEl = document.getElementById('transcript');
+      const decisionEl = document.getElementById('decision');
+
+      function collectExperts() {
+        const cards = expertsEl.querySelectorAll('.card-expert');
+        const arr = [];
+        for (const card of cards) {
+          const name = card.querySelector('.expert-name').value.trim();
+          const personality = card.querySelector('.expert-personality').value.trim();
+          if (name && personality) arr.push({ name, personality });
+        }
+        return arr;
+      }
+
+      function avatarUrl(name) {
+        return name ? `/avatar?name=${encodeURIComponent(name)}` : '/static/avatar_placeholder.svg';
+      }
+
+      function addExpert(name = '', personality = '') {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'card card-expert';
+        wrapper.innerHTML = `
+          <div class="card-body">
+            <div class="d-flex align-items-start gap-2">
+              <img class="avatar" src="${avatarUrl(name)}" onerror="this.src='/static/avatar_placeholder.svg'" alt="avatar" />
+              <div class="flex-grow-1">
+                <input class="form-control form-control-sm mb-2 expert-name" placeholder="Name" value="${name}" />
+                <textarea class="form-control form-control-sm expert-personality" rows="2" placeholder="You are ...">${personality}</textarea>
+              </div>
+              <button type="button" class="btn btn-outline-danger btn-sm align-self-start btn-remove">
+                <i class="bi bi-x"></i>
+              </button>
+            </div>
+          </div>
+        `;
+        expertsEl.appendChild(wrapper);
+        const btn = wrapper.querySelector('.btn-remove');
+        btn.addEventListener('click', () => wrapper.remove());
+        // Update avatar when name changes
+        const nameInput = wrapper.querySelector('.expert-name');
+        const img = wrapper.querySelector('img.avatar');
+        nameInput.addEventListener('change', () => {
+          img.src = avatarUrl(nameInput.value.trim());
+        });
+      }
+
+      document.getElementById('btn-add').addEventListener('click', () => addExpert());
+
+      for (const btn of expertsEl.querySelectorAll('.btn-remove')) {
+        btn.addEventListener('click', (e) => e.currentTarget.closest('.card').remove());
+      }
+
+      document.getElementById('btn-generate').addEventListener('click', async () => {
+        const theme = document.getElementById('theme').value.trim();
+        if (!theme) return;
+        const btn = document.getElementById('btn-generate');
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Generating';
+        try {
+          const res = await fetch('/generate_personalities', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ theme })
+          });
+          const data = await res.json();
+          if (data.personalities) {
+            expertsEl.innerHTML = '';
+            for (const p of data.personalities) addExpert(p.name, p.personality);
+          } else {
+            alert(data.error || 'Failed to generate experts.');
+          }
+        } catch (err) {
+          alert('Error generating experts: ' + err);
+        } finally {
+          btn.disabled = false;
+          btn.innerHTML = '<i class="bi bi-stars me-1"></i>Generate';
+        }
+      });
+
+      document.getElementById('btn-start').addEventListener('click', async () => {
+        const topic = document.getElementById('topic').value.trim();
+        const num_rounds = parseInt(document.getElementById('rounds').value, 10) || 2;
+        const personalities = collectExperts();
+        if (!topic) return alert('Please enter a debate topic.');
+        if (!Array.isArray(personalities) || personalities.length === 0) {
+          return alert('Please add at least one expert with both name and personality.');
+        }
+
+        transcriptEl.innerHTML = '';
+        decisionEl.innerHTML = '';
+        statusEl.textContent = 'Starting...';
+
+        const res = await fetch('/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ topic, num_rounds, personalities })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          return alert(data.error || 'Failed to start');
+        }
+        if (!data.session_id) return alert('Failed to start');
+
+        const es = new EventSource(`/stream/${data.session_id}`);
+        es.addEventListener('status', (ev) => {
+          const d = JSON.parse(ev.data);
+          statusEl.textContent = d.message;
+        });
+        es.addEventListener('ai_start', (ev) => {
+          const d = JSON.parse(ev.data);
+          const item = document.createElement('div');
+          item.className = 'mb-2';
+          const imgSrc = avatarUrl(d.expert_name || '');
+          item.innerHTML = `
+            <div class="d-flex align-items-start gap-2">
+              <img class="avatar" src="${imgSrc}" onerror="this.src='/static/avatar_placeholder.svg'" alt="avatar" />
+              <div class="flex-grow-1">
+                <div class="small text-muted">Round ${d.round} — ${d.ai_name}</div>
+                <div class="bubble"></div>
+              </div>
+            </div>`;
+          transcriptEl.appendChild(item);
+          transcriptEl.scrollTop = transcriptEl.scrollHeight;
+        });
+        es.addEventListener('ai_chunk', (ev) => {
+          const d = JSON.parse(ev.data);
+          const last = transcriptEl.lastElementChild?.querySelector('.bubble');
+          if (last) {
+            last.textContent += d.text;
+          }
+          transcriptEl.scrollTop = transcriptEl.scrollHeight;
+        });
+        es.addEventListener('ai_end', () => {});
+        es.addEventListener('decision_chunk', (ev) => {
+          const d = JSON.parse(ev.data);
+          decisionEl.textContent += d.text;
+        });
+        es.addEventListener('error', (ev) => {
+          try {
+            const d = JSON.parse(ev.data);
+            alert(d.message || 'Stream error.');
+          } catch (e) {
+            // ignore
+          }
+          es.close();
+        });
+        es.addEventListener('end', () => {
+          statusEl.textContent = 'Finished';
+          es.close();
+        });
+      });
+    </script>
+  </body>
+  </html>
+
+
